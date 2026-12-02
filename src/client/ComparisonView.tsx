@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
-  DisclosureRow, IconApiOutline14, IconCodeOutline16, IconDownloadOutline16,
-  IconFolderOpenOutline16, MarkdownText, Modal, StateDot, type StateDotState,
+  DisclosureRow, IconApiOutlineRegular, IconCodeOutlineRegular, IconDownloadOutlineRegular,
+  IconFolderOpenOutlineRegular, MarkdownText, Modal, StateDot, type StateDotState,
 } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { ChatNodeViewProps } from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { DualEvalRunSnapshot, DualEvalWorkerSnapshot } from './comparison-view-model.ts'
 import type {
   DualEvalChangeStats, DualEvalFilePreview, DualEvalFileRequest, DualEvalToolEvidence,
@@ -20,7 +21,7 @@ export interface ComparisonRunInjected {
 
 /** Complete props for the keyed comparison renderer in the Chat flow. */
 export type ComparisonRunNodeProps =
-  PropsRuntime<'conversation.chat.node', 'dual-eval-run'>
+  Pick<ChatNodeViewProps<'dual-eval-run'>, 'node'>
   & PropsLocale<'dualEval'>
   & ComparisonRunInjected
 
@@ -153,7 +154,7 @@ function ToolTraceRow({ tool }: { tool: DualEvalToolEvidence }) {
         chevronClassName={css.toolChevron}
         icon={tool.isError
           ? <StateDot state="error" />
-          : running ? <StateDot state="ongoing" /> : <IconApiOutline14 size={14} />}
+          : running ? <StateDot state="ongoing" /> : <IconApiOutlineRegular size={14} />}
         title={tool.name}
         open={open && expandable}
         expandable={expandable}
@@ -199,7 +200,10 @@ function ResponseSection({ worker, t }: {
       <div className={css.responseBody}>
         {evidence.response === ''
           ? <p className={css.emptyEvidence}>{t('worker.emptyResponse')}</p>
-          : <MarkdownText text={evidence.response} />}
+          : <MarkdownText text={evidence.response} labels={{
+            code: { copyLabel: t('markdown.copy'), copiedLabel: t('markdown.copied') },
+            footnotes: t('markdown.footnotes'),
+          }} />}
         {evidence.responseTruncated && <p className={css.truncated}>{t('worker.truncated')}</p>}
       </div>
     </section>
@@ -255,7 +259,7 @@ function ProcessDetails({ worker, t }: {
             title={currentToolLabel}
           >
             <span className={css.currentToolTickerInner}>
-              <IconApiOutline14 size={13} />
+              <IconApiOutlineRegular size={13} />
               <span className={css.currentToolName}>{currentTool.name}</span>
               {currentToolDetail !== '' && (
                 <>
@@ -356,7 +360,7 @@ function FilePreviewDialog({ run, worker, files, open, onClose, previewFile, dow
           disabled={downloading !== undefined}
           onClick={() => { void startDownload('workspace') }}
         >
-          <IconFolderOpenOutline16 size={16} />
+          <IconFolderOpenOutlineRegular size={16} />
           <span>{downloading === 'workspace' ? t('files.downloading') : t('files.downloadWorkspace')}</span>
         </button>
       </div>
@@ -372,7 +376,7 @@ function FilePreviewDialog({ run, worker, files, open, onClose, previewFile, dow
                 title={path}
                 onClick={() => { setSelectedPath(path) }}
               >
-                <IconCodeOutline16 size={15} />
+                <IconCodeOutlineRegular size={15} />
                 <span>{path}</span>
               </button>
             ))}
@@ -387,7 +391,7 @@ function FilePreviewDialog({ run, worker, files, open, onClose, previewFile, dow
               disabled={downloading !== undefined || preview?.deleted === true || selectedPath === ''}
               onClick={() => { void startDownload('file') }}
             >
-              <IconDownloadOutline16 size={16} />
+              <IconDownloadOutlineRegular size={16} />
               <span>{downloading === 'file' ? t('files.downloading') : t('files.downloadFile')}</span>
             </button>
           </header>
@@ -439,7 +443,7 @@ function ChangeSummary({ run, worker, changes, files, previewFile, downloadFile,
         onClick={() => { setOpen(true) }}
       >
         <span className={css.fileArtifactCount}>
-          <IconCodeOutline16 size={15} />
+          <IconCodeOutlineRegular size={15} />
           {t('changes.files', { count: changes.filesChanged })}
         </span>
         <span className={css.fileArtifactDiff}>

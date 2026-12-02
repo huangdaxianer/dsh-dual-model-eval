@@ -5,42 +5,35 @@ import { basename, dirname, isAbsolute, join, relative } from 'node:path'
 import { mkdir, readFile, realpath } from 'node:fs/promises'
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { foldConsumedWork, type Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
-import { createUserMessage, type ContentBlock } from '@deepseek-ai/dsh-llm'
-import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
-import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
-import type { SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
+import { createUserMessage, expandAssistantStream, type ContentBlock } from '@deepseek-ai/dsh-llm'
+import { appendPluginRecord, SessionId, type Session } from '@deepseek-ai/dsh-session'
+import type { PluginRecordMap, SessionEvent, TurnEndReason } from '@deepseek-ai/dsh-session/types'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm/brand'
+import { AssistantOutputFold, type SubagentStopReason } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-subprocess'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import { registerCandidateFileRoutes } from './files.ts'
+import { runIsolatedCandidate } from './isolated-provider.ts'
 import {
   GitCommandError, runGit, resolveRunsRoot, writeEvidence, type GitConfig,
 } from './git.ts'
-import { IsolatedWorktreeProvider } from './isolated-provider.ts'
+import { comparisonEvent, type DualEvalEventMap, type DualEvalEventName } from './types.ts'
 import type {
   DualEvalChangeStats, DualEvalModelRoute, DualEvalRunStatus, DualEvalToolEvidence,
   DualEvalWorkerEvidence, DualEvalWorkerMetrics, DualEvalWorkerProgress,
 } from './types.ts'
 
 export const name = 'client-ui-dual-model-eval'
-export const inject = ['commands', 'subagents', 'subprocess']
+export const inject = ['commands', 'agents', 'subprocess']
 
 const COMMAND_NAME = 'compare-models'
 const ADOPT_COMMAND_NAME = 'compare-models-adopt'
-const PROVIDER_NAME = 'dual-eval-worktree-ui'
 const MAX_WIRE_BYTES = 256 * 1024
 const MAX_TASK_CHARS = 50_000
 const MAX_CAPTURED_TOOLS = 100
 const MAX_TOOL_TEXT_CHARS = 12_000
-const EVENT_TYPES = [
-  'dual-eval/adopted',
-  'dual-eval/run-end',
-  'dual-eval/run-start',
-  'dual-eval/worker-end',
-  'dual-eval/worker-progress',
-  'dual-eval/worker-start',
-] as const
 const WORKTREE_INSTRUCTION = 'If the request requires file changes, make them only in the assigned Git worktree and leave them uncommitted for adoption.'
 
 export interface Config {
@@ -91,12 +84,6 @@ interface AdoptionPayload {
   readonly version: 1
   readonly runId: string
   readonly index: number
-}
-
-interface SettledChild {
-  readonly result: SubagentResult
-  readonly terminalDetail?: string
-  readonly events: readonly SessionEvent[]
 }
 
 interface CappedText {
@@ -183,7 +170,6 @@ function cloneTool(tool: DualEvalToolEvidence): DualEvalToolEvidence {
 class ChildTraceTracker {
   private readonly metrics = zeroMetrics()
   private readonly starts = new Map<string, number>()
-  private readonly firstTokens = new Map<string, number>()
   private readonly toolStarts = new Map<string, Extract<SessionEvent, { type: 'tool/call' }>>()
   private readonly toolIndexes = new Map<string, number>()
   private readonly tools: DualEvalToolEvidence[] = []
@@ -193,18 +179,11 @@ class ChildTraceTracker {
       this.starts.set(stepKey(event.data.turn, event.data.step), event.time)
       return { emit: true }
     }
-    if (event.type === 'assistant/chunk') {
-      const key = stepKey(event.data.turn, event.data.step)
-      const chunk = event.data.chunk
-      if (!this.firstTokens.has(key) && (chunk.type === 'text-delta' || chunk.type === 'reasoning-delta')) {
-        this.firstTokens.set(key, event.time)
-      }
-      return { emit: false }
-    }
     if (event.type === 'assistant/message') {
       const key = stepKey(event.data.turn, event.data.step)
       const startedAt = this.starts.get(key)
-      const firstTokenAt = this.firstTokens.get(key)
+      const firstTokenAt = expandAssistantStream(event.data.stream).find(({ chunk }) =>
+        chunk.type === 'text-delta' || chunk.type === 'reasoning-delta')?.time
       this.metrics.steps += 1
       if (startedAt !== undefined) this.metrics.llmMs += Math.max(0, event.time - startedAt)
       if (startedAt !== undefined && firstTokenAt !== undefined) {
@@ -243,7 +222,7 @@ class ChildTraceTracker {
     if (event.type !== 'tool/result') return { emit: false }
     const callId = String(event.data.message.source.callId)
     const start = this.toolStarts.get(callId)
-    const result = event.data.message.content[0]
+    const result = event.data.message
     if (start !== undefined) this.metrics.toolMs += Math.max(0, event.time - start.time)
     const index = this.toolIndexes.get(callId)
     if (index === undefined) return { emit: true }
@@ -285,22 +264,33 @@ export function projectChildTrace(events: readonly SessionEvent[]): ReturnType<C
 interface LiveTraceHandle {
   readonly snapshot: () => ReturnType<ChildTraceTracker['snapshot']>
   readonly dispose: () => void
+  readonly output: () => readonly ContentBlock[]
+  readonly reason: () => TurnEndReason | undefined
 }
 
-/** Mirror semantic child lifecycle boundaries into one bounded parent projection. */
+function appendComparison<Name extends DualEvalEventName>(
+  session: Session, name: Name, data: DualEvalEventMap[Name],
+): void {
+  appendPluginRecord(session, `plugin:${name}` as const, data as PluginRecordMap[`plugin:${Name}`])
+}
+
+/** Observe the reserved child identity before sending its first prompt. */
 function streamChildTrace(
   ctx: Context,
   parent: Agent,
-  child: Agent,
   runId: string,
   index: number,
-  childSessionId: string,
+  childSessionId: SessionId,
   startedAt: number,
 ): LiveTraceHandle {
   const tracker = new ChildTraceTracker()
-  const queued: SessionEvent[] = []
-  let seeding = true
-  const publish = (observation: TraceObservation) => {
+  const output = new AssistantOutputFold()
+  let reason: TurnEndReason | undefined
+  const dispose = ctx.on('session/event', (session, event) => {
+    if (session.id !== childSessionId) return
+    output.push(event)
+    if (event.type === 'turn/end') reason = event.data.reason
+    const observation = tracker.observe(event)
     if (!observation.emit) return
     const snapshot = tracker.snapshot()
     const progress: DualEvalWorkerProgress = {
@@ -311,39 +301,12 @@ function streamChildTrace(
       ...(observation.tool === undefined ? {} : { tool: observation.tool }),
       toolsTruncated: snapshot.toolsTruncated,
     }
-    parent.session.append('dual-eval/worker-progress', { runId, progress })
-  }
-  const consume = (event: SessionEvent) => { publish(tracker.observe(event)) }
-  const dispose = ctx.on('session/event', (session, event) => {
-    if (session !== child.session) return
-    if (seeding) queued.push(event)
-    else consume(event)
+    appendComparison(parent.session, 'dual-eval/worker-progress', { runId, progress })
   })
-
-  const initial = [...child.session.events]
-  for (const event of initial) tracker.observe(event)
-  const initialLastSeq = initial.at(-1)?.seq ?? -1
-  const snapshot = tracker.snapshot()
-  parent.session.append('dual-eval/worker-progress', {
-    runId,
-    progress: {
-      index,
-      childSessionId,
-      elapsedMs: Date.now() - startedAt,
-      metrics: snapshot.metrics,
-      tools: snapshot.tools,
-      toolsTruncated: snapshot.toolsTruncated,
-    },
-  })
-  seeding = false
-  queued
-    .filter(event => event.seq > initialLastSeq)
-    .sort((left, right) => left.seq - right.seq)
-    .forEach(consume)
-  return { snapshot: () => tracker.snapshot(), dispose }
+  return { snapshot: () => tracker.snapshot(), dispose, output: () => output.collect() ?? [], reason: () => reason }
 }
 
-/** Parse Git --numstat output without deriving line counts from rendered patches. */
+/** Parse Git's numstat into concise candidate evidence. */
 export function parseNumstat(output: string): DualEvalChangeStats {
   let additions = 0
   let deletions = 0
@@ -550,21 +513,14 @@ function childPrompt(task: string, acceptedHistory: string): string {
   return `Accepted conversation history:\n\n${acceptedHistory}\n\nCurrent user request:\n${task}`
 }
 
-async function settle(run: SubagentRun): Promise<SettledChild> {
-  try {
-    const result = await run.result
-    const reason = run.localAgent === undefined
-      ? undefined
-      : foldConsumedWork(run.localAgent.session.events).end?.data.reason
-    const terminalDetail = reason?.kind === 'error'
-      ? reason.error.message
-      : reason === undefined || reason.kind === 'completed'
-        ? undefined
-        : reason.kind
-    const events = run.localAgent === undefined ? [] : [...run.localAgent.session.events]
-    return { result, events, ...(terminalDetail === undefined ? {} : { terminalDetail }) }
-  } finally {
-    await run.dispose()
+function candidateStopReason(reason: TurnEndReason | undefined, aborted: boolean): SubagentStopReason {
+  switch (reason?.kind) {
+    case 'completed': return 'completed'
+    case 'aborted':
+    case 'interrupted': return 'aborted'
+    case 'max-tokens': return 'max-tokens'
+    case 'blocked': return 'refusal'
+    default: return aborted ? 'aborted' : 'error'
   }
 }
 
@@ -599,48 +555,39 @@ async function captureWorker(
     binaryFiles: 0,
     files: [],
   }
-  parent.session.append('dual-eval/worker-start', { runId, model: route })
+  appendComparison(parent.session, 'dual-eval/worker-start', { runId, model: route })
 
+  const childId = SessionId(randomUUID())
+  const live = streamChildTrace(ctx, parent, runId, route.index, childId, startedAt)
   try {
-    const run = await ctx.subagents.start(PROVIDER_NAME, {
-      label: `${route.label} isolated comparison`,
-      prompt: [{ type: 'text', text: childPrompt(task, acceptedHistory) }],
-      parent,
-      signal,
-      maxDepth: 1,
-      persona: WORKTREE_INSTRUCTION,
-      agentOptions: {
+    await runIsolatedCandidate(ctx, {
+      id: childId, cwd: worktree, parent, signal,
+      instruction: WORKTREE_INSTRUCTION,
+      prompt: childPrompt(task, acceptedHistory),
+      route: {
         provider: route.provider,
         model: route.model,
-        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort }),
-        dualEvalWorktreeCwd: worktree,
+        ...(route.reasoningEffort === undefined ? {} : { reasoningEffort: ReasoningEffortId(route.reasoningEffort) }),
       },
     })
-    childSessionId = run.id
-    const live = run.localAgent === undefined
-      ? undefined
-      : streamChildTrace(ctx, parent, run.localAgent, runId, route.index, run.id, startedAt)
-    const settled = await (async () => {
-      try {
-        return await settle(run)
-      } finally {
-        live?.dispose()
-        if (live !== undefined) trace = live.snapshot()
-      }
-    })()
-    if (live === undefined) trace = projectChildTrace(settled.events)
-    stopReason = settled.result.stopReason
-    response = contentText(settled.result.output)
-    if (settled.terminalDetail !== undefined && stopReason !== 'completed') error = settled.terminalDetail
+    childSessionId = childId
+    const reason = live.reason()
+    const output = live.output()
+    stopReason = candidateStopReason(reason, signal.aborted)
+    response = contentText(output)
+    if (stopReason !== 'completed') error = reason?.kind === 'error' ? reason.error.message : stopReason
     await writeEvidence(responsePath, `${JSON.stringify({
       childSessionId,
       stopReason,
-      output: settled.result.output,
-      ...(settled.terminalDetail === undefined ? {} : { terminalDetail: settled.terminalDetail }),
+      output,
+      ...(error === undefined ? {} : { terminalDetail: error }),
     }, null, 2)}\n`)
   } catch (cause: unknown) {
     error = errorText(cause)
     await writeEvidence(responsePath, `${JSON.stringify({ childSessionId, stopReason, error }, null, 2)}\n`)
+  } finally {
+    live.dispose()
+    trace = live.snapshot()
   }
 
   let status = ''
@@ -684,7 +631,7 @@ async function captureWorker(
     patchTruncated: renderedPatch.truncated,
     ...(error === undefined ? {} : { error }),
   }
-  parent.session.append('dual-eval/worker-end', {
+  appendComparison(parent.session, 'dual-eval/worker-end', {
     runId,
     evidence,
   })
@@ -699,13 +646,17 @@ async function runComparison(
 ): Promise<void> {
   const startedAt = Date.now()
   const parent = invocation.agent
-  const latestEnd = parent.session.events.findLast(event => event.type === 'dual-eval/run-end')
+  const events = parent.session.snapshotEvents().map(comparisonEvent)
+  const latestEnd = events.findLast(event => event.type === 'dual-eval/run-end')
   if (latestEnd !== undefined && latestEnd.data.status === 'completed') {
-    const adopted = parent.session.events.some(event =>
+    const adopted = events.some(event =>
       event.type === 'dual-eval/adopted' && event.data.runId === latestEnd.data.runId)
-    if (!adopted) throw new Error('需要先采纳上一轮的一个模型结果，才能开始新的对比')
+    const hasCandidate = events.some(event =>
+      event.type === 'dual-eval/worker-end' && event.data.runId === latestEnd.data.runId
+      && event.data.evidence.stopReason === 'completed' && event.data.evidence.error === undefined)
+    if (!adopted && hasCandidate) throw new Error('需要先采纳上一轮的一个模型结果，才能开始新的对比')
   }
-  const acceptedHistory = projectAcceptedHistory(parent.session.events, config.maxAcceptedHistoryChars)
+  const acceptedHistory = projectAcceptedHistory(events, config.maxAcceptedHistoryChars)
   const cwd = parent.session.header.cwd
   if (cwd === undefined) throw new Error('compare-models requires a session workspace')
   const git: GitConfig = {
@@ -741,13 +692,13 @@ async function runComparison(
     baseCommit,
     acceptedContext: acceptedHistory,
   }, null, 2)}\n`)
-  const turn = (parent.session.events.findLast(event => event.type === 'turn/start')?.data.turn ?? 0) + 1
+  const turn = (events.findLast(event => event.type === 'turn/start')?.data.turn ?? 0) + 1
   parent.session.append('turn/start', { turn })
   parent.session.append('user/message', createUserMessage({
     content: [{ type: 'text', text: payload.task }],
     source: { kind: 'user' },
   }), { surfaceOp: 'append' })
-  parent.session.append('dual-eval/run-start', {
+  appendComparison(parent.session, 'dual-eval/run-start', {
     runId: payload.runId,
     task: payload.task,
     repository: canonicalRepository,
@@ -824,7 +775,7 @@ async function runComparison(
   } catch (cause: unknown) {
     failure = failure === undefined ? errorText(cause) : `${failure}; ${errorText(cause)}`
   }
-  parent.session.append('dual-eval/run-end', {
+  appendComparison(parent.session, 'dual-eval/run-end', {
     runId: payload.runId,
     status: failure === undefined ? status : invocation.signal.aborted ? 'cancelled' : 'error',
     elapsedMs: Date.now() - startedAt,
@@ -851,7 +802,7 @@ async function adoptCandidate(
   config: ResolvedConfig,
 ): Promise<void> {
   const parent = invocation.agent
-  const events = parent.session.events
+  const events = parent.session.snapshotEvents().map(comparisonEvent)
   const start = eventFor(events, 'dual-eval/run-start', payload.runId)
   const end = eventFor(events, 'dual-eval/run-end', payload.runId)
   if (start === undefined || end === undefined) throw new Error('找不到已完成的对比运行')
@@ -919,7 +870,7 @@ async function adoptCandidate(
       'rev-parse', '--verify', 'HEAD^{commit}',
     ], invocation.signal, git)).stdout.trim()
     await runGit(ctx, repository, ['merge', '--ff-only', commit], invocation.signal, git)
-    parent.session.append('dual-eval/adopted', {
+    appendComparison(parent.session, 'dual-eval/adopted', {
       runId: payload.runId,
       index: payload.index,
       model,
@@ -941,11 +892,7 @@ async function adoptCandidate(
 /** Register the Host command and isolated subagent provider. */
 export function apply(ctx: Context, config: Config): void {
   const resolved = config as ResolvedConfig
-  // Persistence imports this same Set instance. Extending it here lets an
-  // installed Harness safely reload this out-of-tree plugin's durable events.
-  const known = KNOWN_SESSION_EVENT_TYPES as Set<string>
-  for (const eventType of EVENT_TYPES) known.add(eventType)
-  ctx.inject(['webServer'], (httpCtx) => {
+  ctx.inject(['webServer', 'connection'], (httpCtx) => {
     httpCtx.effect(
       () => registerCandidateFileRoutes(httpCtx, {
         command: resolved.gitCommand,
@@ -956,19 +903,24 @@ export function apply(ctx: Context, config: Config): void {
       'dsh-dual-model-eval: candidate file preview and downloads',
     )
   })
-  ctx.subagents.registerProvider(new IsolatedWorktreeProvider(PROVIDER_NAME))
+  const active = new Set<SessionId>()
   ctx.commands.register({
     name: COMMAND_NAME,
     description: 'Run one coding task concurrently across selected models in isolated Git worktrees',
     input: { hint: '由对比测试界面生成' },
     recordInput: false,
     handler: async (invocation): Promise<CommandResult> => {
+      const sessionId = invocation.agent.session.id
+      if (active.has(sessionId)) return { kind: 'error', text: '当前会话正在进行模型对比' }
+      active.add(sessionId)
       try {
         const payload = parsePayload(invocation.rawInput, resolved.maxModels)
         await runComparison(ctx, payload, invocation, resolved)
         return { kind: 'success', text: '对比运行已完成' }
       } catch (cause: unknown) {
         return { kind: 'error', text: errorText(cause) }
+      } finally {
+        active.delete(sessionId)
       }
     },
   })

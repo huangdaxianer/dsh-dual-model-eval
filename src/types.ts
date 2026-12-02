@@ -115,8 +115,7 @@ export interface DualEvalWorkerEvidence extends DualEvalModelRoute {
 /** Final run disposition. Completion describes orchestration, not quality. */
 export type DualEvalRunStatus = 'completed' | 'cancelled' | 'error'
 
-declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
+export interface DualEvalEventMap {
     /** Authoritative comparison request and common Git base. */
     'dual-eval/run-start': {
       runId: string
@@ -158,5 +157,27 @@ declare module '@deepseek-ai/dsh-session/types' {
       previousBaseCommit: string
       commit: string
     }
-  }
+}
+
+export type DualEvalEventName = keyof DualEvalEventMap
+type DualEvalPluginRecords = {
+  [Name in DualEvalEventName as `plugin:${Name}`]: DualEvalEventMap[Name]
+}
+
+declare module '@deepseek-ai/dsh-session/types' {
+  interface PluginRecordMap extends DualEvalPluginRecords {}
+  // Older local releases stored the same payloads as unprefixed events.
+  interface SessionEventMap extends DualEvalEventMap {}
+}
+
+const comparisonEventNames = new Set<string>([
+  'dual-eval/run-start', 'dual-eval/worker-start', 'dual-eval/worker-progress',
+  'dual-eval/worker-end', 'dual-eval/run-end', 'dual-eval/adopted',
+])
+
+/** Normalize records written by this release and the migrated legacy event names. */
+export function comparisonEvent<Event extends { readonly type: string }>(event: Event): Event {
+  if (!event.type.startsWith('plugin:')) return event
+  const name = event.type.slice('plugin:'.length)
+  return comparisonEventNames.has(name) ? { ...event, type: name } : event
 }

@@ -8,7 +8,6 @@ const PACKAGE_NAME = 'dsh-dual-model-eval'
 const CSS_VIRTUAL_PREFIX = '\0dsh-css:'
 const CSS_VIRTUAL_SUFFIX = '.mjs'
 const CSS_FILES = new Map<string, string>()
-const RUNTIME_STORE_EXEMPTION = '@deepseek-ai/dsh-client-runtime/client'
 const CLIENT_EXTERNALS = [
   'react',
   'react/jsx-runtime',
@@ -20,7 +19,7 @@ const CLIENT_EXTERNALS = [
   '@deepseek-ai/dsh-client-ui-primitives',
   '@deepseek-ai/dsh-client-ui-attachment',
   '@deepseek-ai/dsh-client-schema-form',
-  RUNTIME_STORE_EXEMPTION,
+  '@deepseek-ai/dsh-client-store',
 ] as const
 
 function sourceAssetPath(source: string, importer: string): string {

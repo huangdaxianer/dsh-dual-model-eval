@@ -1,6 +1,8 @@
 import type {
-  ChatConversationViewNode, ConversationMatch, ConversationNodeContext, ConversationNodeDefinition,
-} from '@deepseek-ai/dsh-client-runtime/client'
+  ConversationNodeContext, ConversationNodeDefinition,
+} from '@deepseek-ai/dsh-client-ui-conversation/client'
+import type { ChatConversationViewNode } from '@deepseek-ai/dsh-client-ui-chat/client'
+import { comparisonEvent } from '../types.ts'
 import type {
   DualEvalModelRoute, DualEvalRunStatus, DualEvalToolEvidence, DualEvalWorkerEvidence,
   DualEvalWorkerMetrics, DualEvalWorkerProgress,
@@ -54,7 +56,7 @@ interface RunState {
   readonly workers: ReadonlyMap<number, DualEvalWorkerSnapshot>
 }
 
-declare module '@deepseek-ai/dsh-client-ui-conversation/client' {
+declare module '@deepseek-ai/dsh-client-ui-chat/client' {
   interface ChatNodeDataMap {
     /** One durable multi-model comparison run rendered inside the ordinary Chat flow. */
     'dual-eval-run': DualEvalRunSnapshot
@@ -77,11 +79,6 @@ function buildSnapshot(state: RunState): DualEvalRunSnapshot {
     ...(state.adopted === undefined ? {} : { adopted: state.adopted }),
     workers: [...state.workers.values()].sort((left, right) => left.route.index - right.route.index),
   }
-}
-
-function eventRunId(match: ConversationMatch): string {
-  const data = match.event.data as { runId: string }
-  return data.runId
 }
 
 function mergeProgress(
@@ -108,7 +105,8 @@ function mergeProgress(
 export const dualEvalRunDefinition: ConversationNodeDefinition<RunState> = {
   kind: 'dual-eval-run',
   target: 'chat',
-  match: (event) => {
+  match: (input) => {
+    const event = comparisonEvent(input)
     if (event.type === 'dual-eval/run-start') return { id: event.data.runId, role: 'start' }
     if (event.type === 'dual-eval/worker-start'
       || event.type === 'dual-eval/worker-progress'
@@ -120,70 +118,71 @@ export const dualEvalRunDefinition: ConversationNodeDefinition<RunState> = {
     return null
   },
   start: (_context, match) => {
-    if (match.event.type !== 'dual-eval/run-start') throw new Error('dual-eval run started without run-start')
+    const event = comparisonEvent(match.event)
+    if (event.type !== 'dual-eval/run-start') throw new Error('dual-eval run started without run-start')
     return {
-      runId: match.event.data.runId,
-      task: match.event.data.task,
-      repository: match.event.data.repository,
-      baseCommit: match.event.data.baseCommit,
-      artifactDirectory: match.event.data.artifactDirectory,
-      startedAt: match.event.time,
+      runId: event.data.runId,
+      task: event.data.task,
+      repository: event.data.repository,
+      baseCommit: event.data.baseCommit,
+      artifactDirectory: event.data.artifactDirectory,
+      startedAt: event.time,
       status: 'running',
       worktreesKept: false,
       cleanupErrors: [],
-      workers: new Map(match.event.data.models.map(route => [route.index, { route, started: false }])),
+      workers: new Map(event.data.models.map(route => [route.index, { route, started: false }])),
     }
   },
   update: (context, match) => {
     const state = context.state
-    if (eventRunId(match) !== state.runId) return state
-    if (match.event.type === 'dual-eval/worker-start') {
+    const event = comparisonEvent(match.event)
+    if (event.type === 'dual-eval/worker-start') {
       const workers = new Map(state.workers)
-      workers.set(match.event.data.model.index, {
-        route: match.event.data.model,
+      workers.set(event.data.model.index, {
+        route: event.data.model,
         started: true,
-        startedAt: match.event.time,
+        startedAt: event.time,
       })
       return { ...state, workers }
     }
-    if (match.event.type === 'dual-eval/worker-progress') {
+    if (event.type === 'dual-eval/worker-progress') {
       const workers = new Map(state.workers)
-      const index = match.event.data.progress.index
+      const index = event.data.progress.index
       const current = workers.get(index)
       if (current === undefined) return state
       workers.set(index, {
         ...current,
         started: true,
-        progress: mergeProgress(current.progress, match.event.data.progress),
+        progress: mergeProgress(current.progress, event.data.progress),
       })
       return { ...state, workers }
     }
-    if (match.event.type === 'dual-eval/worker-end') {
+    if (event.type === 'dual-eval/worker-end') {
       const workers = new Map(state.workers)
-      const index = match.event.data.evidence.index
+      const index = event.data.evidence.index
       const previous = workers.get(index)
       workers.set(index, {
-        route: match.event.data.evidence,
+        route: event.data.evidence,
         started: true,
         ...(previous?.startedAt === undefined ? {} : { startedAt: previous.startedAt }),
-        evidence: match.event.data.evidence,
+        evidence: event.data.evidence,
       })
       return { ...state, workers }
     }
-    if (match.event.type === 'dual-eval/run-end') {
+    if (event.type === 'dual-eval/run-end') {
       return {
         ...state,
-        status: match.event.data.status,
-        elapsedMs: match.event.data.elapsedMs,
-        worktreesKept: match.event.data.worktreesKept,
-        cleanupErrors: match.event.data.cleanupErrors,
-        ...(match.event.data.error === undefined ? {} : { error: match.event.data.error }),
+        status: event.data.status,
+        elapsedMs: event.data.elapsedMs,
+        worktreesKept: event.data.worktreesKept,
+        cleanupErrors: event.data.cleanupErrors,
+        ...(event.data.error === undefined ? {} : { error: event.data.error }),
       }
     }
-    if (match.event.type === 'dual-eval/adopted') {
+    if (event.type === 'dual-eval/adopted') {
       return {
         ...state,
-        adopted: { index: match.event.data.index, commit: match.event.data.commit },
+        adopted: { index: event.data.index, commit: event.data.commit },
       }
     }
     return state
@@ -198,6 +197,7 @@ export const dualEvalRunDefinition: ConversationNodeDefinition<RunState> = {
       anchorSeq: context.start.event.seq,
       location: context.start.location,
       visibility: 'visible',
+      groupTree: 'turn',
       data: buildSnapshot(context.state),
     }
   },

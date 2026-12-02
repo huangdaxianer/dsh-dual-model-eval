@@ -55,7 +55,8 @@ export async function runGit(
     stdio: { stdin: 'ignore', stdout: collect, stderr: collect },
     graceMs: config.graceMs,
     signal,
-    env: { LC_ALL: 'C', LANG: 'C' },
+    // DSH filters inherited key/value overrides independently of Git's count.
+    env: { LC_ALL: 'C', LANG: 'C', GIT_CONFIG_COUNT: '0' },
   })
   const outcome = await handle.done
   const stdout = readAll(handle.collected.stdout, 'stdout')

@@ -1,8 +1,7 @@
-import { Context } from "@deepseek-ai/cordis";
+import { SessionEvent } from "@deepseek-ai/dsh-session";
 //#region src/invariant.d.ts
-declare const name = "client-ui-dual-model-eval-invariant";
-declare const inject: string[];
-declare const apply: (ctx: Context) => Promise<() => void>;
+/** Check persisted comparison ordering without attaching to the removed invariants service. */
+declare function validateComparisonLog(events: readonly SessionEvent[]): void;
 //#endregion
-export { apply, inject, name };
+export { validateComparisonLog };
 //# sourceMappingURL=invariant.d.ts.map

@@ -109,50 +109,54 @@ interface DualEvalWorkerEvidence extends DualEvalModelRoute {
 }
 /** Final run disposition. Completion describes orchestration, not quality. */
 type DualEvalRunStatus = 'completed' | 'cancelled' | 'error';
+interface DualEvalEventMap {
+  /** Authoritative comparison request and common Git base. */
+  'dual-eval/run-start': {
+    runId: string;
+    task: string;
+    repository: string;
+    baseCommit: string;
+    artifactDirectory: string;
+    models: readonly DualEvalModelRoute[];
+  };
+  /** One candidate began after its isolated worktree was created. */
+  'dual-eval/worker-start': {
+    runId: string;
+    model: DualEvalModelRoute;
+  };
+  /** Incremental child trace projection; emitted only at semantic lifecycle boundaries. */
+  'dual-eval/worker-progress': {
+    runId: string;
+    progress: DualEvalWorkerProgress;
+  };
+  /** One candidate settled and its bounded evidence was captured. */
+  'dual-eval/worker-end': {
+    runId: string;
+    evidence: DualEvalWorkerEvidence;
+  };
+  /** The orchestrator settled after cleanup. */
+  'dual-eval/run-end': {
+    runId: string;
+    status: DualEvalRunStatus;
+    elapsedMs: number;
+    worktreesKept: boolean;
+    cleanupErrors: readonly string[];
+    error?: string;
+  };
+  /** One completed candidate was committed and fast-forwarded into the workspace baseline. */
+  'dual-eval/adopted': {
+    runId: string;
+    index: number;
+    model: DualEvalModelRoute;
+    previousBaseCommit: string;
+    commit: string;
+  };
+}
+type DualEvalEventName = keyof DualEvalEventMap;
+type DualEvalPluginRecords = { [Name in DualEvalEventName as `plugin:${Name}`]: DualEvalEventMap[Name]; };
 declare module '@deepseek-ai/dsh-session/types' {
-  interface SessionEventMap {
-    /** Authoritative comparison request and common Git base. */
-    'dual-eval/run-start': {
-      runId: string;
-      task: string;
-      repository: string;
-      baseCommit: string;
-      artifactDirectory: string;
-      models: readonly DualEvalModelRoute[];
-    };
-    /** One candidate began after its isolated worktree was created. */
-    'dual-eval/worker-start': {
-      runId: string;
-      model: DualEvalModelRoute;
-    };
-    /** Incremental child trace projection; emitted only at semantic lifecycle boundaries. */
-    'dual-eval/worker-progress': {
-      runId: string;
-      progress: DualEvalWorkerProgress;
-    };
-    /** One candidate settled and its bounded evidence was captured. */
-    'dual-eval/worker-end': {
-      runId: string;
-      evidence: DualEvalWorkerEvidence;
-    };
-    /** The orchestrator settled after cleanup. */
-    'dual-eval/run-end': {
-      runId: string;
-      status: DualEvalRunStatus;
-      elapsedMs: number;
-      worktreesKept: boolean;
-      cleanupErrors: readonly string[];
-      error?: string;
-    };
-    /** One completed candidate was committed and fast-forwarded into the workspace baseline. */
-    'dual-eval/adopted': {
-      runId: string;
-      index: number;
-      model: DualEvalModelRoute;
-      previousBaseCommit: string;
-      commit: string;
-    };
-  }
+  interface PluginRecordMap extends DualEvalPluginRecords {}
+  interface SessionEventMap extends DualEvalEventMap {}
 }
 //#endregion
 //#region src/index.d.ts
@@ -188,7 +192,6 @@ interface AcceptedHistoryProjection {
 declare class ChildTraceTracker {
   private readonly metrics;
   private readonly starts;
-  private readonly firstTokens;
   private readonly toolStarts;
   private readonly toolIndexes;
   private readonly tools;
@@ -201,7 +204,7 @@ declare class ChildTraceTracker {
 }
 /** Fold actual child Session events into bounded native Tool rows and provider metrics. */
 declare function projectChildTrace(events: readonly SessionEvent[]): ReturnType<ChildTraceTracker['snapshot']>;
-/** Parse Git --numstat output without deriving line counts from rendered patches. */
+/** Parse Git's numstat into concise candidate evidence. */
 declare function parseNumstat(output: string): DualEvalChangeStats;
 /** Project only adopted rounds into bounded shared context for fresh child Sessions. */
 declare function projectAcceptedHistory(events: readonly SessionEvent[], maxChars: number): AcceptedHistoryProjection;

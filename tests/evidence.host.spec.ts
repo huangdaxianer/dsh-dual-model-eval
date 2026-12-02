@@ -1,21 +1,20 @@
 import { describe, expect, it } from 'vitest'
-import { CallId, createMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { createMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
+import { ToolCallId } from '@deepseek-ai/dsh-llm/brand'
+import { SessionSeq } from '@deepseek-ai/dsh-session/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { parseNumstat, projectChildTrace } from '../src/index.ts'
 
 describe('dual-model evidence projection', () => {
   it('folds provider usage, latency, cache, and native Tool evidence from child events', () => {
     const events: SessionEvent[] = [
-      { type: 'step/start', seq: 1, time: 1_000, data: { turn: 1, step: 1 } },
+      { type: 'step/start', seq: SessionSeq(1), time: 1_000, data: { turn: 1, step: 1 } },
       {
-        type: 'assistant/chunk', seq: 2, time: 1_100,
-        data: { turn: 1, step: 1, chunk: { type: 'text-delta', index: 0, text: 'x' } },
-      },
-      {
-        type: 'assistant/message', seq: 3, time: 1_300,
+        type: 'assistant/message', surfaceOp: 'append', seq: SessionSeq(3), time: 1_300,
         data: {
           turn: 1,
           step: 1,
+          stream: [{ type: 'text-chunks', time0: 1_100, index: 0, dt: [], texts: ['x'] }],
           message: createMessage({
             role: 'assistant',
             content: [{ type: 'text', text: 'x' }],
@@ -31,16 +30,16 @@ describe('dual-model evidence projection', () => {
         },
       },
       {
-        type: 'tool/call', seq: 4, time: 1_400,
-        data: { turn: 1, step: 1, callId: CallId('call-1'), name: 'bash', arguments: '{"cmd":"pwd"}' },
+        type: 'tool/call', seq: SessionSeq(4), time: 1_400,
+        data: { turn: 1, step: 1, callId: ToolCallId('call-1'), name: 'bash', arguments: '{"cmd":"pwd"}' },
       },
       {
-        type: 'tool/result', seq: 5, time: 1_700,
+        type: 'tool/result', surfaceOp: 'append', seq: SessionSeq(5), time: 1_700,
         data: {
           turn: 1,
           step: 1,
           message: createToolResultMessage({
-            callId: CallId('call-1'),
+            callId: ToolCallId('call-1'),
             content: [{ type: 'text', text: '/repo\n' }],
             isError: false,
           }),
@@ -76,7 +75,7 @@ describe('dual-model evidence projection', () => {
       toolsTruncated: false,
     })
 
-    expect(projectChildTrace(events.slice(0, 4))).toEqual({
+    expect(projectChildTrace(events.slice(0, 3))).toEqual({
       metrics: {
         steps: 1,
         llmMs: 300,

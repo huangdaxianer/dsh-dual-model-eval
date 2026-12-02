@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — 2026-12-02
+
+- Support DeepSeek Harness `0.2.2-rc.3` using the built-in model selector's extension slot.
+- Use each candidate's Git worktree as its DSH workspace root, preserving isolated writes and adoption.
+- Keep comparison results visible after execution and restore them when the chat is reopened.
+- Require an authenticated DSH owner to preview or download candidate files.
+
 ## 0.1.2 — 2026-11-18
 
 - Publish the source changes previously used in local build `0.1.1+local.3`.

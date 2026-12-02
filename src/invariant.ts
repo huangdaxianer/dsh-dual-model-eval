@@ -1,13 +1,8 @@
 /** Package-owned durable multi-model comparison lifecycle invariants. */
-import type { Context } from '@deepseek-ai/cordis'
-import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
-import type { InvariantFailure, InvariantInstaller } from '@deepseek-ai/dsh-invariants'
-import type {} from './types.ts'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { comparisonEvent } from './types.ts'
 
-const PACKAGE_NAME = 'dsh-dual-model-eval'
-
-export const name = 'client-ui-dual-model-eval-invariant'
-export const inject = ['invariants']
+type InvariantFailure = (message: string) => never
 
 interface RunTrace {
   ended: boolean
@@ -37,21 +32,6 @@ function stringId(value: unknown, label: string, fail: InvariantFailure): string
 function indexOf(value: unknown, label: string, fail: InvariantFailure): number {
   if (!Number.isSafeInteger(value) || (value as number) < 0) fail(`${label} must be a non-negative safe integer`)
   return value as number
-}
-
-function clone(source: Trace, event: SessionEvent, fail: InvariantFailure): Trace {
-  const next = new Map(source)
-  if (event.type === 'dual-eval/run-start') return next
-  const runId = stringId(record(event, fail).runId, `${event.type} runId`, fail)
-  const run = source.get(runId)
-  if (run !== undefined) {
-    next.set(runId, {
-      ended: run.ended,
-      ...(run.adopted === undefined ? {} : { adopted: run.adopted }),
-      workers: new Map(run.workers),
-    })
-  }
-  return next
 }
 
 function openRun(trace: Trace, runId: string, event: SessionEvent, fail: InvariantFailure): RunTrace {
@@ -126,35 +106,12 @@ function applyEvent(trace: Trace, event: SessionEvent, fail: InvariantFailure): 
   fail(`unknown dual-eval event type ${event.type}`)
 }
 
-const install: InvariantInstaller = Object.assign((ctx: Context, fail: InvariantFailure) => {
-  const traces = new WeakMap<Session, Trace>()
-  const staged = new WeakMap<SessionEvent, { session: Session; trace: Trace }>()
-  const seed = (session: Session): Trace => {
-    const trace: Trace = new Map()
-    for (const event of session.events.filter(owned)) applyEvent(trace, event, fail)
-    traces.set(session, trace)
-    return trace
+/** Check persisted comparison ordering without attaching to the removed invariants service. */
+export function validateComparisonLog(events: readonly SessionEvent[]): void {
+  const trace: Trace = new Map()
+  const fail: InvariantFailure = message => { throw new Error(message) }
+  for (const input of events) {
+    const event = comparisonEvent(input)
+    if (owned(event)) applyEvent(trace, event, fail)
   }
-  ctx.sessions.list().forEach(seed)
-  ctx.on('session/created', (session) => { seed(session) }, { global: true })
-  ctx.on('internal/dispatch', (_mode, eventName, args) => {
-    if (eventName !== 'session/event') return
-    const [session, event] = args as [Session, SessionEvent]
-    if (!owned(event)) return
-    const trace = clone(traces.get(session) as Trace, event, fail)
-    applyEvent(trace, event, fail)
-    staged.set(event, { session, trace })
-  }, { global: true })
-  ctx.on('session/event', (session, event) => {
-    if (!owned(event)) return
-    const candidate = staged.get(event)
-    if (candidate === undefined || candidate.session !== session) {
-      return fail('dual-eval event published without staged validation')
-    }
-    staged.delete(event)
-    traces.set(session, candidate.trace)
-  }, { global: true })
-}, { inject: ['sessions'] })
-
-export const apply = (ctx: Context): Promise<() => void> =>
-  Promise.resolve(ctx.invariants.register(PACKAGE_NAME, install))
+}

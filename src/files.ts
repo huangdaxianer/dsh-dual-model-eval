@@ -10,6 +10,7 @@ import { once } from 'node:events'
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
+import type {} from '@deepseek-ai/dsh-client-connection'
 import { Zip, ZipDeflate } from 'fflate'
 import { resolveRunsRoot, runGit, type GitConfig } from './git.ts'
 import type {
@@ -454,6 +455,12 @@ export function registerCandidateFileRoutes(ctx: Context, config: FileRouteConfi
       try {
         if (!isLoopback(req.socket.remoteAddress)) {
           json(res, 403, { error: 'candidate files are available only from the local browser' })
+          return
+        }
+        const admission = ctx.connection.admit(req)
+        if ('rejection' in admission || admission.peer.principal.kind !== 'owner') {
+          const status = 'rejection' in admission ? admission.rejection : 403
+          json(res, status, { error: 'authentication required for comparison evidence' })
           return
         }
         const pathname = new URL(req.url ?? '/', 'http://localhost').pathname

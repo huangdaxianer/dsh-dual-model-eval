@@ -1,7 +1,6 @@
-import type {
-  ChatSnapshot, ISessions, SessionId,
-} from '@deepseek-ai/dsh-client-runtime/client'
-import type { DualEvalRunSnapshot } from './comparison-view-model.ts'
+import type { ISessions, SessionBinding } from '@deepseek-ai/dsh-api-session-controller/client'
+import type { SessionId } from '@deepseek-ai/dsh-session/types'
+import { comparisonEvent } from '../types.ts'
 
 const BLOCK_OWNER = 'ui-dual-model-eval'
 
@@ -9,25 +8,27 @@ interface ComposerBlockFace {
   setFor(sessionId: SessionId, owner: string, block: { readonly reason: string } | undefined): void
 }
 
-function latestComparison(chat: ChatSnapshot): DualEvalRunSnapshot | undefined {
-  for (let index = chat.order.length - 1; index >= 0; index -= 1) {
-    const key = chat.order[index]
-    if (key === undefined) continue
-    const node = chat.nodes.get(key)
-    if (node?.kind === 'dual-eval-run') return node.data as DualEvalRunSnapshot
+/** Check the latest settled run in the loaded durable history. */
+export function requiresComparisonAdoption(binding: SessionBinding): boolean {
+  const entries = binding.eventSource.getSnapshot().entries
+  const adopted = new Set<string>()
+  let currentRun: string | undefined
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry?.type !== 'event') continue
+    const event = comparisonEvent(entry.event)
+    if (event.type === 'dual-eval/adopted') adopted.add(event.data.runId)
+    if (event.type === 'dual-eval/run-end' && currentRun === undefined) {
+      if (event.data.status !== 'completed' || adopted.has(event.data.runId)) return false
+      currentRun = event.data.runId
+    }
+    if (event.type === 'dual-eval/run-start' && (currentRun === undefined || event.data.runId === currentRun)) return false
+    if (event.type === 'dual-eval/worker-end' && currentRun !== undefined && event.data.runId === currentRun) {
+      const { evidence } = event.data
+      if (evidence.stopReason === 'completed' && evidence.error === undefined) return true
+    }
   }
-  return undefined
-}
-
-/** Whether the latest comparison has a usable result but still needs an adoption. */
-export function requiresComparisonAdoption(chat: ChatSnapshot): boolean {
-  const run = latestComparison(chat)
-  return run !== undefined
-    && run.status === 'completed'
-    && run.adopted === undefined
-    && run.workers.some(worker =>
-      worker.evidence?.stopReason === 'completed' && worker.evidence.error === undefined,
-    )
+  return false
 }
 
 /** Keeps each listed session's composer block in sync with its latest comparison run. */
@@ -49,20 +50,20 @@ export class ComparisonAdoptionGate {
   }
 
   private reconcile(): void {
-    const ids = new Set(this.sessions.list.getSnapshot().ids)
+    const ids = new Set<SessionId>(this.sessions.list.getSnapshot().ids)
     for (const sessionId of ids) {
       if (this.sessionStops.has(sessionId)) continue
-      const session = this.sessions.binding(sessionId)?.session
-      if (session === undefined) continue
+      const binding = this.sessions.binding(sessionId)
+      if (binding === undefined) continue
       const publish = (): void => {
         this.blocks.setFor(
           sessionId,
           BLOCK_OWNER,
-          requiresComparisonAdoption(session.getSnapshot().chat) ? { reason: this.reason() } : undefined,
+          requiresComparisonAdoption(binding) ? { reason: this.reason() } : undefined,
         )
       }
       publish()
-      this.sessionStops.set(sessionId, session.subscribe(publish))
+      this.sessionStops.set(sessionId, binding.eventSource.subscribe(publish))
     }
     for (const [sessionId, stop] of this.sessionStops) {
       if (ids.has(sessionId)) continue

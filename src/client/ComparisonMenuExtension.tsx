@@ -1,6 +1,6 @@
 import { useId, useMemo, useSyncExternalStore } from 'react'
 import clsx from 'clsx'
-import { IconCheckOutline16 } from '@deepseek-ai/dsh-client-ui-primitives'
+import { IconCheckOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { choiceKey, choicesOf } from './selection-runtime.ts'
 import type { ComparisonMenuInjected } from './slots.ts'
@@ -83,7 +83,7 @@ export function ComparisonMenuExtension({
                         <span className={css.modelName}>{model.name}</span>
                         {model.description !== undefined && <span className={css.description}>{model.description}</span>}
                       </span>
-                      <span className={css.check}>{checked ? <IconCheckOutline16 /> : null}</span>
+                      <span className={css.check}>{checked ? <IconCheckOutlineRegular /> : null}</span>
                     </button>
                   )
                 })}
