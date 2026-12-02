@@ -8,7 +8,7 @@ Compare multiple coding models side by side inside [DeepSeek Harness](https://gi
 
 ## Install
 
-Use Node.js `^22.19.0 || >=24.0.0`, npm, pnpm, and Git. With DSH `0.2.2-rc.3` installed, run this in the environment of your existing Web profile:
+Use Node.js `>=24.9.0`, npm, pnpm, and Git. With DSH `0.2.2-rc.3` installed, run this in the environment of your existing Web profile:
 
 ```sh
 dsh plugin --profile web add github:huangdaxianer/dsh-dual-model-eval#v0.2.0
@@ -74,7 +74,7 @@ See [CHANGELOG.md](CHANGELOG.md) for changes by release.
 
 ## Development
 
-Requirements: Node.js `22.19+` (or `24+`), pnpm, and Git.
+Requirements: Node.js `24.9+`, pnpm, and Git.
 
 ```sh
 pnpm install

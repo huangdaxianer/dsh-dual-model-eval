@@ -8,7 +8,7 @@
 
 ## 安装
 
-准备好 Node.js `^22.19.0 || >=24.0.0`、npm、pnpm、Git 和 DSH `0.2.2-rc.3`。在当前 Web profile 使用的环境中执行：
+准备好 Node.js `>=24.9.0`、npm、pnpm、Git 和 DSH `0.2.2-rc.3`。在当前 Web profile 使用的环境中执行：
 
 ```sh
 dsh plugin --profile web add github:huangdaxianer/dsh-dual-model-eval#v0.2.0
@@ -74,7 +74,7 @@ dsh plugin --profile web remove dsh-dual-model-eval
 
 ## 本地开发
 
-需要 Node.js `22.19+`（或 `24+`）、pnpm 和 Git。
+需要 Node.js `24.9+`、pnpm 和 Git。
 
 ```sh
 pnpm install
